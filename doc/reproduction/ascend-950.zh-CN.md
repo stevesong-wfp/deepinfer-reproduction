@@ -61,6 +61,8 @@ bash scripts/repro/perf.sh point --profile --tag npu-trace-01
 
 `smoke` 直接打印生成文本、输出 token 数、实际草稿接受率、生成序列 PPL，并检查 regex、JSON、EBNF 和 EOS。`perf.sh` 在终端打印每个点的汇总，并保存 `sweeps/<tag>/results.jsonl`、`summary.txt`、日志和 Pareto 图。开启 `point --profile` 会另存 Chrome Trace JSON。视觉扫描用 `800×800` 图像，打印每批毫秒数、images/s/NPU 和按视觉 token 折算的吞吐。[示例指标定义](../../examples/README.md#benchmark)
 
+若模型成功加载后报没有可用的 KV blocks，查日志里的 `KV cache 1G` 与各 rank 的可用页。昇腾版本按 1 GiB 对齐 KV 预算，并以最少可用 1 GiB 页的 rank 为分配上限。在硬件和固件匹配的前提下，仍需等待参与设备上的现有任务释放显存，或按报错检查 `max_model_len` 和显存预算。[KV 容量计算](../../deepinfer/worker/base.py)
+
 ## 多节点运行
 
 `RANK` 是节点编号，`WORLD_SIZE` 是节点数。在所有节点使用同一 checkout、模型、CANN 版本和相同 `MASTER_ADDR`，后者是其他节点可达的 rank 0 地址。先在每台节点执行上面的环境激活。每次只跑一组使用同一端口的任务。下例分别从各节点的 shell 发起，`NODE_RANK` 设为节点编号。
@@ -106,7 +108,7 @@ bash scripts/repro/quality.sh gpqa --reference
 bash scripts/repro/quality.sh hle --reference
 ```
 
-评分结束时会打印 Pass@1 和覆盖率，完整结果写到 `eval/outputs/<benchmark>/<run>/summary.json`。只在 `coverage_complete=true` 且数据、采样、checkpoint 和 judge 协议相同时对照参考。AIME 30 题×32 份，GPQA 198 题×8 份，HLE 2,500 题×1 份，包含 342 道图像题。质量评测涉及较长输出，全量耗时由实际生成长度和并发决定。
+评分结束时会打印 Pass@1 和覆盖率，完整结果写到 `eval/outputs/<benchmark>/<run>/summary.json`。对照参考值时核对 `coverage_complete=true`，以及数据、采样、checkpoint 和 judge 协议。Judge 回答解析失败会被判错，可在日志及 `judge_unparsed`、`judge_verdict_unparsed` 核对。AIME 30 题×32 份，GPQA 198 题×8 份，HLE 2,500 题×1 份，包含 342 道图像题。GPQA 原始选项用确定性顺序生成，DeepSeek 公开评测未提供其使用的选项排列。质量评测涉及较长输出，全量耗时由实际生成长度和并发决定。
 
 ## DeepSeek 公布的结果
 
@@ -122,21 +124,21 @@ bash scripts/repro/quality.sh hle --reference
 
 | Prefill chunk / rank | 每 NPU 非缓存输入吞吐 | 每步延迟 |
 | ---: | ---: | ---: |
-| 2,048 | 约 25.7k tok/s | 约 80 ms |
+| 2,048 | 约 25.8k tok/s | 约 80 ms |
 | 4,096 | 约 27.5k tok/s | 约 149 ms |
 | 8,192 | 约 29.8k tok/s | 约 275 ms |
-| 16,384 | 约 31.2k tok/s | 约 525 ms |
-| 32,768 | 约 31.7k tok/s | 约 1,032 ms |
+| 16,384 | 约 31.2k tok/s | 约 524 ms |
+| 32,768 | 约 31.8k tok/s | 约 1,031 ms |
 
 [官方 Ascend Prefill 图](../images/prefill_pareto_ascend.png)
 
 | Decode 请求 / rank | 每 NPU 输出吞吐 | 每用户速度 |
 | ---: | ---: | ---: |
-| 8 | 约 2.65k tok/s | 约 332 tok/s |
+| 8 | 约 2.67k tok/s | 约 332 tok/s |
 | 16 | 约 4.72k tok/s | 约 295 tok/s |
 | 32 | 约 6.8k tok/s | 约 213 tok/s |
 | 64 | 约 8.4k tok/s | 约 131 tok/s |
-| 128 | 约 9.1k tok/s | 约 72 tok/s |
+| 128 | 约 9.1k tok/s | 约 71 tok/s |
 | 256 | 约 9.9k tok/s | 约 39 tok/s |
 
 Decode 图按 `nextn=3` 和 **假设**每个草稿 token 有 75% 接受率换算，每步有效输出 `τ = 1 + 3×0.75 = 3.25`。`perf.sh decode` 打印同口径结果；仓库底层 benchmark 的原始 Decode 字段按全接受计，直接与官方图比会偏高。真实接受率可通过 `regression.sh smoke` 的离线样例观察。上游顶层发布图提供 Prefill 和 Decode 曲线，视觉编码在示例说明给出复现参数。[官方 Ascend Decode 图](../images/decode_pareto_ascend.png) · [归一化公式](../../examples/sweep/plot_pareto.py)
