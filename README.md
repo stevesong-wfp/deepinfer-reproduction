@@ -1,5 +1,7 @@
 # DeepInfer
 
+**Ascend 950DT reproduction** · [中文运行指南、卡数与公开基线](doc/reproduction/ascend-950.zh-CN.md) · [中文架构分析](doc/reproduction/architecture.zh-CN.md)
+
 DeepInfer is the high-performance inference framework that powers DeepSeek's large-scale production services. This open-source release provides offline inference with the core features needed for serving at scale.
 
 Supported models:
