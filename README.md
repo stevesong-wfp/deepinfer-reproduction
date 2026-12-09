@@ -1,6 +1,32 @@
 # DeepInfer
 
-**Ascend 950DT reproduction** · [中文运行指南、卡数与公开基线](doc/reproduction/ascend-950.zh-CN.md) · [中文架构分析](doc/reproduction/architecture.zh-CN.md)
+**Ascend 950DT reproduction** · [Docker 完整流程](doc/reproduction/docker-ascend-950.zh-CN.md) · [运行指南、卡数与公开基线](doc/reproduction/ascend-950.zh-CN.md) · [中文架构分析](doc/reproduction/architecture.zh-CN.md)
+
+## Ascend 950DT Docker 快速开始
+
+在 Linux aarch64 的 950DT 服务器上执行。宿主机准备 Docker、可用的 Ascend 驱动和固件。容器提供 CANN、Python 和 DeepInfer。下面按一台 8 卡服务器编排。已有仓库时从 `git pull --ff-only` 开始。
+
+```bash
+git clone https://github.com/stevesong-wfp/deepinfer-reproduction.git
+cd deepinfer-reproduction
+npu-smi info
+
+# 第一次构建，或源码、容器依赖发生变化后重建
+bash scripts/repro/docker-build.sh
+bash scripts/repro/docker-run.sh --devices 0,1,2,3,4,5,6,7 -- check
+
+# 一次准备权重。已有官方 checkpoint 时，将目录改为现有路径并跳过下载
+export DEEPINFER_HF_MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1017
+mkdir -p "$DEEPINFER_HF_MODEL_DIR"
+docker run --rm --init --mount "type=bind,source=$DEEPINFER_HF_MODEL_DIR,target=/download" \
+  deepinfer:ascend950 bash scripts/repro/setup.sh weights /download
+
+# 每次测试只启动所需任务，重复跑性能时更换 tag
+bash scripts/repro/docker-run.sh -- smoke
+bash scripts/repro/docker-run.sh -- perf prefill --tag prefill-01
+```
+
+镜像可反复使用。构建已调用上游 `build.sh`，容器入口会自动加载 CANN 和 venv。`check` 在新机器、首次构建后或更换驱动／镜像后运行。默认使用宿主机注册的 `ascend` runtime，未注册时给 `docker-run.sh` 加 `--runtime manual`。每次运行会挂载权重和宿主机结果目录。16 卡回归、64 卡 Decode、多机分发、质量评测与验证状态见 [Docker 完整流程](doc/reproduction/docker-ascend-950.zh-CN.md)。裸机 Python 安装流程另见 [Ascend 运行指南](doc/reproduction/ascend-950.zh-CN.md)。
 
 DeepInfer is the high-performance inference framework that powers DeepSeek's large-scale production services. This open-source release provides offline inference with the core features needed for serving at scale.
 
