@@ -21,6 +21,8 @@ bash scripts/repro/docker-image.sh load deepinfer:ascend950 /data/deepinfer-asce
 
 构建机直接用于推理时，看到 `[PASS] IMAGE READY` 即可进入设备检查。离线导入会校验归档 SHA-256、镜像层和平台，再检查镜像里的 Git 提交及构建产物。看到 `[PASS] IMAGE LOADED` 后进入设备检查。**Docker daemon 的 `Experimental: false` 可以保持原样。** 老版本 Docker 可用 `--quay --legacy`。构建日志在 `logs/`。[联网与离线部署、基础镜像导入及故障排查](doc/reproduction/docker-ascend-950.zh-CN.md#第一次在服务器运行)
 
+目标节点可访问 GitHub Release 附件，且你的 CANN 授权允许私有 GitHub 托管时，也可以[从私有 Release 下载并导入镜像归档](doc/reproduction/docker-ascend-950.zh-CN.md#通过私有-github-release-下载镜像归档)。
+
 ```bash
 # 在 8 卡推理节点上检查设备，等待 [PASS] 8 visible NPUs
 RANK=0 WORLD_SIZE=1 bash scripts/repro/docker-run.sh --devices 0,1,2,3,4,5,6,7 -- check

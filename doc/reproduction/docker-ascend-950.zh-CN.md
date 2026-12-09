@@ -64,6 +64,41 @@ bash scripts/repro/docker-image.sh load deepinfer:ascend950 /data/deepinfer-asce
 
 `save` 输出 `[PASS] ARCHIVE READY` 后再传输。`load` 先校验归档的 SHA-256，再核对导入的镜像层、`linux/arm64` 平台、Git 提交和容器内构建产物。看到 `[PASS] IMAGE LOADED` 后，推理节点可直接使用本地镜像。修改源码、基础镜像或编译依赖时，在联网构建机生成新归档，再统一更新参与节点。[镜像归档脚本](../../scripts/repro/docker-image.sh)
 
+### 通过私有 GitHub Release 下载镜像归档
+
+如果服务器能访问 GitHub Release 的附件下载地址，而且你的 CANN 授权允许在私有 GitHub 仓库托管这份镜像，可以用 Release 传输。当前源码仓库是公开的，完整归档包含 CANN 软件，使用已获准存放镜像的私有仓库。GitHub 的普通 Git 文件上限为 100 MiB，Release 每个附件必须小于 2 GiB。把归档切为 1900 MiB 分片，原始 `.sha256` 单独上传。分片只在上传时生成一次，每台服务器每个版本下载和导入一次。[CANN 许可第 3 节](https://www.hiascend.com/en/legal/cannua-download?isNewCon=true) · [Git 文件限制](https://docs.github.com/en/repositories/working-with-files/managing-large-files/about-large-files-on-github) · [Release 附件限制](https://docs.github.com/en/repositories/releasing-projects-on-github/about-releases#storage-and-bandwidth-quotas)
+
+构建机完成 `docker-image.sh save` 后，用已经登录且可写入私有仓库的 `gh` 上传。把 `OWNER/PRIVATE-ARTIFACT-REPO` 换成实际仓库，并为每次构建使用一个新 tag。
+
+```bash
+artifact_repo=OWNER/PRIVATE-ARTIFACT-REPO
+tag=ascend950-build-01
+archive=/data/deepinfer-ascend950.tar.gz
+parts=$(mktemp -d /data/deepinfer-release.XXXXXX) && \
+  test "$(gh repo view "$artifact_repo" --json isPrivate --jq .isPrivate)" = true && \
+  test -s "$archive.sha256" && \
+  split -b 1900M -d -a 3 "$archive" "$parts/${archive##*/}.part-" && \
+  gh release create "$tag" --repo "$artifact_repo" --title "DeepInfer Ascend 950DT $tag" \
+    --notes 'Concatenate the numbered parts and verify the original SHA-256 before importing.' \
+    "$parts/"*.part-* "$archive.sha256"
+```
+
+950DT 服务器用对该私有仓库有读取权限的 `gh`，在 DeepInfer 源码仓库根目录运行以下命令。填入与上传端相同的仓库和 tag。下载可能重定向到 GitHub 的附件地址，能 `git clone` 的服务器也需要能访问那个地址。`/data` 要能同时容纳下载的分片和合并后的归档。[GitHub 附件下载 API](https://docs.github.com/en/rest/releases/assets#get-a-release-asset) · [`gh release download`](https://cli.github.com/manual/gh_release_download)
+
+```bash
+artifact_repo=OWNER/PRIVATE-ARTIFACT-REPO
+tag=ascend950-build-01
+name=deepinfer-ascend950.tar.gz
+download=$(mktemp -d /data/deepinfer-download.XXXXXX) && \
+  gh release download "$tag" --repo "$artifact_repo" --dir "$download" \
+    --pattern "$name.part-*" --pattern "$name.sha256" && \
+  (export LC_ALL=C
+   cat "$download/$name".part-* >"$download/$name") && \
+  bash scripts/repro/docker-image.sh load deepinfer:ascend950 "$download/$name"
+```
+
+导入脚本会先核对原始 SHA-256。缺片、分片顺序错误或下载损坏都会在加载前报错。看到 `[PASS] IMAGE LOADED` 后继续[核对设备与权重](#核对设备与权重)。
+
 ### 仅转运 CANN 基础镜像
 
 这条路径适用于目标节点能访问软件包源和源码仓库，但拉取 CANN 镜像不便的情况。基础镜像来自同一个固定的 Quay ARM64 manifest。导入后仍要在该节点编译完整的 DeepInfer，完全离线时使用上一节的完整构建产物。
