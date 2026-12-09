@@ -4,7 +4,9 @@
 
 ## 裸机与 Docker 命令对照
 
-[裸机安装](#安装与加载模型)和 [Docker 首次安装](docker-ascend-950.zh-CN.md#第一次在服务器运行)任选一套。裸机首次用 `setup.sh build`，以后在每个新 shell 加载 CANN 和 venv。Docker 首次用 `docker-build.sh` 构建并等待 `[PASS] IMAGE READY`，然后用 `docker-run.sh -- check` 验证设备。之后每次直接执行所需测试，容器入口会加载 CANN 和 venv。两套流程可复用同一份官方模型权重。源码、基础镜像或编译依赖变化时重建 Docker 镜像。只更新文档时可继续用已构建的镜像。
+[裸机安装](#安装与加载模型)和 [Docker 首次安装](docker-ascend-950.zh-CN.md#第一次在服务器运行)任选一套。裸机首次用 `setup.sh build`，以后在每个新 shell 加载 CANN 和 venv。Docker 在联网 ARM64 主机用 `docker-build.sh --quay` 构建，看到 `[PASS] IMAGE READY` 后即可使用。目标节点无法访问外网时，[转入完整镜像和校验文件](docker-ascend-950.zh-CN.md#离线导入完整镜像)。在推理节点先用 `docker-run.sh -- check` 验证设备，再验证权重、运行 smoke 和所需测试。容器入口会加载 CANN 和 venv。两套流程可复用同一份官方模型权重。
+
+只缺 CANN 基础镜像、其余包源可达时，可走[基础镜像转运](docker-ascend-950.zh-CN.md#仅转运-cann-基础镜像)。源码、基础镜像或编译依赖变化时重新构建完整镜像。只更新文档时可继续用已构建的镜像。
 
 表中的脚本都在 `scripts/repro/` 下。Docker 的 `--` 左侧是 `--model-dir`、`--data-dir`、`--output-dir`、`--devices`、`--runtime` 等宿主机启动参数，右侧是任务及其 `--tag`、`--profile`、`--smoke` 或 `--reference` 等参数。若只想查看 Docker 命令，在 `--` 左侧加 `--dry-run`。
 
@@ -87,10 +89,11 @@ bash scripts/repro/perf.sh encoder --tag npu-encoder-01
 bash scripts/repro/perf.sh point --profile --tag npu-trace-01
 ```
 
-Docker 对应命令。`DEEPINFER_HF_MODEL_DIR` 在宿主机指向模型目录。
+Docker 对应命令。使用联网构建或离线导入的镜像，先设置宿主机上的 `DEEPINFER_HF_MODEL_DIR`。首次运行在设备检查通过后执行 `weights-check`。
 
 ```bash
 export RANK=0 WORLD_SIZE=1
+bash scripts/repro/docker-run.sh -- weights-check
 bash scripts/repro/docker-run.sh -- smoke
 bash scripts/repro/docker-run.sh -- perf point --tag npu-point-01
 bash scripts/repro/docker-run.sh -- perf prefill --tag npu-prefill-01

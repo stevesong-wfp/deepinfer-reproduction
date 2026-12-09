@@ -3,9 +3,12 @@ set -euo pipefail
 
 usage() {
     cat <<'EOF'
-Usage: bash scripts/repro/docker-build.sh [--image NAME] [--base IMAGE] [--jobs N] [--legacy] [--dry-run]
+Usage: bash scripts/repro/docker-build.sh [--image NAME] [--base IMAGE | --quay | --local-base IMAGE]
+                                          [--jobs N] [--legacy] [--dry-run]
 Build the committed checkout, including its pinned Ascend vendor submodules, for Linux arm64.
 Image tag defaults to deepinfer:ascend950. --base overrides the pinned Ubuntu CANN developer image.
+--quay selects the same official ARM64 image on Quay instead of Docker Hub.
+--local-base uses an image already loaded in this daemon. Package downloads still need network access.
 Commit code changes before building. No checkpoints, private Git configuration, or working-tree files are sent to the builder.
 Buildx uses explicit --load. If Buildx is unavailable, use the native ARM64 Docker builder.
 --legacy (or DOCKER_BUILDKIT=0) selects the native classic builder explicitly.
@@ -19,6 +22,7 @@ root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/../.." && pwd)
 cd "$root"
 image=deepinfer:ascend950
 base=''
+base_mode=''
 jobs=${MAX_JOBS:-8}
 dry=0
 legacy=0
@@ -27,12 +31,17 @@ while (( $# )); do
         -h|--help) usage; exit 0 ;;
         --dry-run) dry=1; shift; continue ;;
         --legacy) legacy=1; shift; continue ;;
-        --image|--base|--jobs) [[ -n ${2:-} ]] || die "Missing argument for $1" ;;
+        --quay|--base|--local-base)
+            [[ -z "$base_mode" ]] || die 'Choose one of --base, --quay, or --local-base.'
+            base_mode=$1
+            if [[ $1 == --quay ]]; then shift; continue; fi
+            [[ -n ${2:-} && $2 != -* ]] || die "Missing argument for $1" ;;
+        --image|--jobs) [[ -n ${2:-} ]] || die "Missing argument for $1" ;;
         *) die "Unknown option $1" ;;
     esac
     case "$1" in
         --image) image=$2 ;;
-        --base) base=$2 ;;
+        --base|--local-base) base=$2 ;;
         --jobs) jobs=$2 ;;
     esac
     shift 2
@@ -44,15 +53,21 @@ revision=$(git rev-parse --verify HEAD)
 for file in docker/ascend950/Dockerfile docker/ascend950/entrypoint.sh docker/ascend950/verify-image.sh; do
     git cat-file -e "${revision}:$file" 2>/dev/null || die "Missing $file in Git HEAD. Update or commit the Docker files before building."
 done
+if [[ "$base_mode" == --quay ]]; then
+    base=$(bash scripts/repro/docker-image.sh base-ref)
+    committed_base=$(git show "${revision}:docker/ascend950/Dockerfile" | sed -n 's/^ARG CANN_BASE=//p')
+    [[ "$committed_base" == *@"${base##*@}" ]] || die 'Quay digest does not match the committed Dockerfile.'
+fi
 build_args=(--tag "$image" --build-arg "MAX_JOBS=$jobs" --build-arg "SOURCE_REVISION=$revision")
 if [[ -n "$base" ]]; then build_args+=(--build-arg "CANN_BASE=$base"); fi
-buildx=(docker buildx build --platform linux/arm64 --load --progress plain "${build_args[@]}")
+buildx=(docker buildx build --platform linux/arm64 --load --progress plain)
 classic=(env DOCKER_BUILDKIT=0 docker build "${build_args[@]}")
 if [[ ${DOCKER_BUILDKIT:-} == 0 ]]; then legacy=1; fi
 printf 'Building %s from %s\n' "$image" "$revision"
 if (( dry )); then
     if (( ! legacy )); then
-        printf 'With Buildx:'; printf ' %q' "${buildx[@]}" '<temporary context from Git HEAD>'; printf '\n'
+        if [[ "$base_mode" == --local-base ]]; then buildx+=(--builder '<active Docker context>'); fi
+        printf 'With Buildx:'; printf ' %q' "${buildx[@]}" "${build_args[@]}" '<temporary context from Git HEAD>'; printf '\n'
         printf 'Classic fallback:'
     else
         printf 'Classic builder:'
@@ -80,8 +95,23 @@ read -r server_os server_arch server_version server_name <<<"$server"
 status "Docker server $server_name: $server_version, $server_os/$server_arch"
 [[ "$server_os" == linux && ( "$server_arch" == aarch64 || "$server_arch" == arm64 ) ]] \
     || fail 'Use a Linux arm64 Docker daemon for both building and running the image.'
+if [[ "$base_mode" == --local-base ]]; then
+    base_record=$(docker image inspect --format '{{.Os}}/{{.Architecture}} {{.Id}}' "$base" 2>>"$log_file") \
+        || fail "Local base $base is missing in context $docker_context. Load its archive first."
+    [[ "$base_record" == 'linux/arm64 sha256:'* ]] || fail "Expected a Linux arm64 base, got $base_record."
+    status "[PASS] Local base $base | $base_record"
+    # Builders with their own image store cannot see an image loaded into this daemon.
+    if (( ! legacy )); then
+        builder=$(docker buildx inspect "$docker_context" 2>>"$log_file") || builder=''
+        if [[ $(awk '$1 == "Driver:" { print $2; exit }' <<<"$builder") == docker ]]; then
+            buildx+=(--builder "$docker_context")
+        else
+            legacy=1
+        fi
+    fi
+fi
 if (( ! legacy )) && docker buildx version 2>&1 | tee -a "$log_file"; then
-    build=("${buildx[@]}")
+    build=("${buildx[@]}" "${build_args[@]}")
     status 'Builder: Buildx with explicit --load.'
 else
     build=("${classic[@]}")

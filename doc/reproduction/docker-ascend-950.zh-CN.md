@@ -7,38 +7,35 @@
 | 操作 | 执行频率 |
 | --- | --- |
 | 检查宿主机驱动、固件、Docker 和卡 | 第一次接入服务器，或驱动、固件和设备分配变化后。容器中的 CANN 使用宿主机驱动。 |
-| `docker-build.sh` | 每个待部署的软件版本构建一次。同一 image ID 可保存并发到其他同架构节点。修改源码、Dockerfile、CANN 基础镜像或编译依赖后重建。 |
+| `docker-build.sh` | 每个待部署的软件版本在联网 Linux ARM64 主机上构建一次。修改源码、Dockerfile、CANN 基础镜像或编译依赖后重建。 |
+| `docker-image.sh save` / `load` | 需要向其他节点部署时，构建机导出一次，每个目标节点导入并校验一次。同一归档可用于多台同架构节点。 |
 | `docker-run.sh -- check` | 新服务器、新镜像或设备映射变化时先做。逐卡执行小张量运算并导入 DeepInfer C++ 扩展，正式 smoke 再验证多卡组网和完整权重加载。多机作业环境下，在每台节点以 `RANK=0 WORLD_SIZE=1` 单独运行检查。 |
-| 下载 `DeepSeek-V4.1-Flash-1017`、运行 `weights-check` | 每份权重存储准备一次。更换挂载目录时重新检查索引和分片。节点可共享同一份只读目录。 |
+| 下载和转运 `DeepSeek-V4.1-Flash-1017`、运行 `weights-check` | 每份权重存储准备一次。离线节点使用已经准备或转入的权重。更换挂载目录时重新检查索引和分片。节点可共享同一份只读目录。 |
 | `docker-run.sh -- smoke` 或具体评测命令 | 每次需要推理或跑分时执行。镜像编译会复用，启动新推理进程仍会加载权重并可能执行 JIT。 |
 
 容器封装了 `source set_env.sh`、Python venv 和上游依赖、vendor、原生扩展构建步骤。`docker-build.sh` 和构建后的镜像文件检查只需要 Linux aarch64 Docker 环境，`check` 和推理评测才使用宿主机 NPU。首次构建会下载数 GB 基础层、编译 GCC 13.4 与 vendor 算子。模型之外的 Docker 数据目录也要留足空间。GPUWorks 的参考编译镜像未压缩约 18 GiB，当前配方使用不同基础层，构建空间按实际 `docker system df` 核对。[上游构建入口](../../build.sh) · [GPUWorks 构建说明](https://www.zstack.io/brand-news/news/product-news/7101.html)
 
 ## 第一次在服务器运行
 
-宿主机安装与设备匹配的 Ascend 驱动、固件和 Docker。使用以下命令的账号需要 Docker 权限。默认使用已经注册的 Ascend Docker Runtime。`docker info` 里没有 `ascend` runtime 时，可用本页后面的 `--runtime manual` 模式。[Ascend Docker Runtime 与 950DT 映射](https://docs.vllm.ai/projects/ascend/en/main/getting_started/installation.html)
+构建机准备 Linux ARM64、Docker 和访问镜像、Python 包及 Git 源的网络。推理节点准备 Linux ARM64、Docker 和与 950DT 配套的驱动、固件。使用脚本的账号需要连接目标 Docker daemon。推理默认使用已经注册的 Ascend Docker Runtime，未注册时可用后面的 `--runtime manual`。[Ascend Docker Runtime 与 950DT 映射](https://docs.vllm.ai/projects/ascend/en/main/getting_started/installation.html)
+
+### 联网构建
+
+在联网构建机准备仓库。已经克隆的仓库可用 `git pull --ff-only` 更新。推理节点也能访问各依赖源时，可以在推理节点直接执行这一段。
 
 ```bash
 git clone https://github.com/stevesong-wfp/deepinfer-reproduction.git
 cd deepinfer-reproduction
 
 uname -m
-npu-smi info
 docker version
-docker info --format '{{json .Runtimes}}'
+
+# 从 Quay 获取固定的 ARM64 CANN 基础镜像，编译当前 Git 提交
+bash scripts/repro/docker-build.sh --quay --jobs 8
+# 旧版 Docker 可改用 bash scripts/repro/docker-build.sh --quay --legacy --jobs 8
 ```
 
-确认 `uname -m` 是 `aarch64`、`npu-smi info` 显示分配的 NPU、`docker version` 能返回 `Server` 信息。Docker daemon 的 `Experimental: false` 是可用配置。脚本在检测到 Buildx 时使用 `--load`，明确将镜像加载到当前 Docker context。Buildx 不可用时自动使用经典构建器。旧版本拒绝 Buildx 或 `--platform` 时，可直接使用下面的 `--legacy` 命令。它在 ARM64 daemon 上执行原生单架构 `docker build`，无需开启实验功能。[Docker 镜像导入行为](https://docs.docker.com/build/exporters/) · [Docker 经典构建器](https://docs.docker.com/reference/cli/docker/image/build/)
-
-```bash
-# 默认构建，脚本自动保存日志。旧 Docker 用下一行替换它
-bash scripts/repro/docker-build.sh --jobs 8
-# bash scripts/repro/docker-build.sh --legacy --jobs 8
-
-# 看到 [PASS] IMAGE READY 后，再用同一个账号和 context 核对
-docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' deepinfer:ascend950 && \
-  RANK=0 WORLD_SIZE=1 bash scripts/repro/docker-run.sh --devices 0,1,2,3,4,5,6,7 -- check
-```
+确认 `uname -m` 是 `aarch64`，`docker version` 能返回 `Server` 信息。`--quay` 使用与默认 Docker Hub 基础镜像相同的 ARM64 manifest digest。构建仍要访问 GitHub、PyPI、PyTorch、Ubuntu 软件包源和 GNU GCC 下载源。Docker daemon 可保留 `Experimental: false`。脚本在检测到 Buildx 时使用 `--load` 将镜像加载到当前 Docker context。Buildx 不可用时会使用 ARM64 daemon 的经典构建器，旧版也可显式加 `--legacy`。[Docker 镜像导入行为](https://docs.docker.com/build/exporters/) · [Docker 经典构建器](https://docs.docker.com/reference/cli/docker/image/build/)
 
 | 构建阶段 | 成功标志 |
 | --- | --- |
@@ -46,15 +43,59 @@ docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' deepinfer:asce
 | `2/4 Git build input` | Git bundle 验证通过且 HEAD 与输入提交一致。 |
 | `3/4 Build and export command` | 日志中能定位系统依赖、GCC、Python、源码、vendor 和 DeepInfer 原生扩展步骤，构建命令成功返回。镜像是否出现在本地由下一步验证。 |
 | `4/4 Local image verification` | 当前 daemon 可查到 `deepinfer:ascend950`，镜像平台是 `linux/arm64`，提交标签正确，容器内 CPU 检查通过。终端打印 `[PASS] IMAGE READY` 和镜像 ID。 |
-| 启动后设备检查 | 8 卡命令打印 `[PASS] 8 visible NPUs`，并确认每卡可执行小张量运算及导入 DeepInfer C++ Scheduler。 |
 
-如果中途退出，看第一条失败命令和脚本打印的 `logs/ascend-docker-build-*.log`。`1/4` 的连接或权限拒绝要核对账号、Docker context 和 daemon。`3/4` 出现编译错误时看对应的 CANN、vendor 或 Python 步骤。旧日志只有 `No output specified` 且没有本地镜像时，更新脚本再构建，Buildx 路径会显式导入已构建的结果。`4/4` 才失败时，核对同账号和同 context 下的镜像、平台或容器文件检查信息。先看到设备检查 `PASS`，再继续加载模型。
+如果中途退出，看第一条失败命令和脚本打印的 `logs/ascend-docker-build-*.log`。`1/4` 的连接或权限拒绝要核对账号、Docker context 和 daemon。`3/4` 出现编译错误时看对应的 CANN、vendor 或 Python 步骤。旧日志只有 `No output specified` 且没有本地镜像时，更新脚本再构建，Buildx 路径会显式导入已构建的结果。`4/4` 才失败时，核对同账号和同 context 下的镜像、平台或容器文件检查信息。
+
+### 离线导入完整镜像
+
+目标推理节点无法访问包源时，先在联网构建机完成上一节，看到 `[PASS] IMAGE READY` 后导出。把归档和它的 SHA-256 校验文件一起转入各目标节点。目标节点还需要同一版本的仓库脚本和已准备的模型权重。镜像归档与约 510 GB 的 checkpoint 分开保存和传输。
 
 ```bash
-# 已有匹配的 checkpoint 时设置现存目录并跳过下面的 mkdir 和 docker run
+# 联网构建机
+bash scripts/repro/docker-image.sh save deepinfer:ascend950 /data/deepinfer-ascend950.tar.gz
+
+# 如可通过 SSH 访问目标节点，用实际账号、地址和可写目录替换示例
+scp /data/deepinfer-ascend950.tar.gz /data/deepinfer-ascend950.tar.gz.sha256 user@950-server:/data/
+
+# 转入 deepinfer-ascend950.tar.gz 和 deepinfer-ascend950.tar.gz.sha256 后，
+# 在目标节点的仓库根目录执行
+bash scripts/repro/docker-image.sh load deepinfer:ascend950 /data/deepinfer-ascend950.tar.gz
+```
+
+`save` 输出 `[PASS] ARCHIVE READY` 后再传输。`load` 先校验归档的 SHA-256，再核对导入的镜像层、`linux/arm64` 平台、Git 提交和容器内构建产物。看到 `[PASS] IMAGE LOADED` 后，推理节点可直接使用本地镜像。修改源码、基础镜像或编译依赖时，在联网构建机生成新归档，再统一更新参与节点。[镜像归档脚本](../../scripts/repro/docker-image.sh)
+
+### 仅转运 CANN 基础镜像
+
+这条路径适用于目标节点能访问软件包源和源码仓库，但拉取 CANN 镜像不便的情况。基础镜像来自同一个固定的 Quay ARM64 manifest。导入后仍要在该节点编译完整的 DeepInfer，完全离线时使用上一节的完整构建产物。
+
+```bash
+# 能访问 Quay 的 Linux ARM64 Docker 主机
+bash scripts/repro/docker-image.sh fetch-base /data/deepinfer-cann-base.tar.gz
+
+# 转入 .tar.gz 和 .tar.gz.sha256 后，在目标节点的仓库根目录执行
+bash scripts/repro/docker-image.sh load deepinfer-cann-base:9.3.0-beta.2-950-arm64 /data/deepinfer-cann-base.tar.gz
+bash scripts/repro/docker-build.sh --local-base deepinfer-cann-base:9.3.0-beta.2-950-arm64
+```
+
+`--local-base` 复用当前 Docker daemon 已导入的基础镜像，使用可读取该本地镜像的 Docker 构建器。经典构建器同样可用，可加 `--legacy`。最终还是以 `[PASS] IMAGE READY` 为构建验收。
+
+### 核对设备与权重
+
+在每台 950DT 推理节点检查宿主机与容器内的实际设备。8 卡命令应打印 `[PASS] 8 visible NPUs`，并确认每卡可以执行小张量运算和导入 DeepInfer C++ Scheduler。
+
+```bash
+npu-smi info
+docker info --format '{{json .Runtimes}}'
+RANK=0 WORLD_SIZE=1 bash scripts/repro/docker-run.sh --devices 0,1,2,3,4,5,6,7 -- check
+```
+
+设备检查通过后，再核对权重并运行端到端 smoke。完全离线时把 `DEEPINFER_HF_MODEL_DIR` 设为已转入或共享的模型目录，下载命令只在能访问 Hugging Face 的机器上执行。
+
+```bash
 export DEEPINFER_HF_MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1017
+# 仅当需要联网下载模型时执行下面的 mkdir 和 docker run
 mkdir -p "$DEEPINFER_HF_MODEL_DIR"
-docker run --rm --init --mount "type=bind,source=$DEEPINFER_HF_MODEL_DIR,target=/download" \
+docker run --rm --init --runtime runc --mount "type=bind,source=$DEEPINFER_HF_MODEL_DIR,target=/download" \
   deepinfer:ascend950 bash scripts/repro/setup.sh weights /download
 
 export RANK=0 WORLD_SIZE=1
@@ -99,17 +140,7 @@ GPQA、HLE 准备数据时同样调用 `prepare_data.py`，访问受限数据需
 
 ## 多机分发与运行
 
-所有节点运行相同镜像、模型 revision 和兼容的驱动固件。可以构建一次，然后通过内部镜像仓库，或用下面的方式保存和导入。跨节点任务使用相同 `MASTER_ADDR`、`WORLD_SIZE`、tag，并给每台机器不同的节点 `RANK`。`MASTER_ADDR` 应为节点 0 上其他节点可达的地址。16 卡 PPL 用两台 8 卡节点，官方 64 卡 Decode 需要同一 scale-up 互联域。
-
-```bash
-# 构建机执行一次，随后把归档文件传到其他节点
-docker image save -o deepinfer-ascend950.tar deepinfer:ascend950
-sha256sum deepinfer-ascend950.tar
-
-# 其他节点核对 SHA 后执行，并和构建机比较 image ID
-docker image load -i deepinfer-ascend950.tar
-docker image inspect --format '{{.Id}}' deepinfer:ascend950
-```
+所有节点运行相同镜像、模型 revision 和兼容的驱动固件。构建一次后，按[完整镜像离线导入流程](#离线导入完整镜像)把同一归档和校验文件转入每台节点。跨节点任务使用相同 `MASTER_ADDR`、`WORLD_SIZE`、tag，并给每台机器不同的节点 `RANK`。`MASTER_ADDR` 应为节点 0 上其他节点可达的地址。16 卡 PPL 用两台 8 卡节点，官方 64 卡 Decode 需要同一 scale-up 互联域。
 
 ```bash
 # 在每台节点设置模型路径。用实际节点地址和编号替换这两个例值
@@ -129,6 +160,6 @@ RANK="$NODE_RANK" WORLD_SIZE=8 MASTER_PORT=29500 bash scripts/repro/docker-run.s
 
 ## 镜像与真机验证状态
 
-- 本配方的默认基础层是 Docker Hub 上已核对 ARM64 manifest 的 **Ascend CANN 9.3.0 beta.2 950 开发镜像**。使用 `docker-build.sh` 时会编译仓库当前 Git 提交。源码、vendor 固定版本及运行时产物在镜像内保持一致。`--base` 可改用站点已经验证的 Ubuntu 22.04 / ARM64 / Python 3.12 的 CANN 9.3 开发镜像，也可指定同镜像的可访问镜像仓库。[Ascend 基础镜像](https://hub.docker.com/r/ascendai/cann/tags?name=9.3.0-beta.2-950-ubuntu22.04-py3.12-devel)
+- 本配方使用固定 ARM64 manifest 的 **Ascend CANN 9.3.0 beta.2 950 开发镜像**，默认源为 Docker Hub，`--quay` 使用同摘要的 Quay 镜像。`--base` 可指定站点已验证的 Ubuntu 22.04 / ARM64 / Python 3.12 / CANN 9.3 开发镜像。GitHub 提供构建和验收脚本。CANN 条款限制基础镜像的再分发，复现所用归档可在自己的联网构建机上生成并复制到推理节点。[昇腾官方容器项目](https://github.com/Ascend/cann-container-image) · [CANN 镜像和许可](https://hub.docker.com/r/ascendai/cann)
 - 有 8×950DT 的独立真机运行记录，使用上游 `70081482`、CANN 9.3 和本地 Engram、GemmSyrk、Bisheng/JIT 兼容调整。该报告验证了离线文本 prefill 和 decode，运行镜像未公开。社区另有可拉取的 `quay.io/gpuworks/deepinfer:7008148-950-rc1`，发布方验证到编译和导入，尚未验证 950DT 推理，软件版本也不同。[八卡运行记录](https://github.com/ai-v5/LLMDeploy/blob/main/docs/deployments/a5/950dt/deepinfer-topologies.md) · [GPUWorks 发布记录](https://www.zstack.io/brand-news/news/product-news/7101.html)
 - 当前仓库验证到基础镜像元数据、构建脚本和 Docker 启动参数。镜像构建和 NPU 验收由上述命令在服务器上完成。遇到 `stl_pair.h`、`GemmSyrk` 或 `HcommChannelGetRemoteMems` 构建错误，先保留脚本打印的日志和基础镜像 digest，并核对站点 CANN/驱动版本。`--base` 用于切换到已有兼容验证的开发镜像。[DeepInfer 上游 Bisheng 讨论](https://github.com/deepseek-ai/DeepInfer/discussions/308)
