@@ -10,10 +10,11 @@ venv=${DEEPINFER_VENV:-"$root/.venv"}
 
 usage() {
     cat <<'EOF'
-Usage: bash scripts/repro/setup.sh {check [checkpoint-dir]|build|weights <checkpoint-dir>}
+Usage: bash scripts/repro/setup.sh {check [checkpoint-dir]|build|weights <checkpoint-dir>|weights-check <checkpoint-dir>}
   check    Print local Ascend devices and check the Linux and build toolchain.
   build    Build the pinned upstream project in .venv (override with DEEPINFER_VENV).
   weights  Download the pinned official Hugging Face checkpoint (about 510 GB).
+  weights-check  Verify checkpoint files and indexed shard presence without an NPU.
 Optional: CANN_ENV_FILE points to the CANN set_env.sh supplied by the host.
 EOF
 }
@@ -109,6 +110,11 @@ PY
         check_checkpoint "$2" "$venv/bin/python"
         checkpoint=$(cd -- "$2" && pwd)
         printf 'In each benchmark shell: export DEEPINFER_HF_MODEL_DIR=%q\n' "$checkpoint"
+        ;;
+    weights-check)
+        (( $# == 2 )) || die 'Usage: setup.sh weights-check <checkpoint-dir>'
+        check_checkpoint "$2" python3.12
+        printf '[PASS] Checkpoint files are present.\n'
         ;;
     -h|--help) usage ;;
     *) usage >&2; exit 2 ;;

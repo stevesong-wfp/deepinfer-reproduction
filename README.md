@@ -9,24 +9,33 @@
 ```bash
 git clone https://github.com/stevesong-wfp/deepinfer-reproduction.git
 cd deepinfer-reproduction
-npu-smi info
+npu-smi info   # 确认所需卡都已识别
+docker info   # 确认当前账号能连接目标 Docker daemon
 
-# 第一次构建，或源码、容器依赖发生变化后重建
-bash scripts/repro/docker-build.sh
-bash scripts/repro/docker-run.sh --devices 0,1,2,3,4,5,6,7 -- check
+# 首次构建。看到 [PASS] IMAGE READY 才继续
+bash scripts/repro/docker-build.sh && \
+  docker image inspect --format '{{.Id}} {{.Os}}/{{.Architecture}}' deepinfer:ascend950 && \
+  bash scripts/repro/docker-run.sh --devices 0,1,2,3,4,5,6,7 -- check
+```
 
-# 一次准备权重。已有官方 checkpoint 时，将目录改为现有路径并跳过下载
+默认镜像是 `deepinfer:ascend950`。构建逐步验证 Docker、Git 输入、编译、镜像导入和容器内文件，日志保存在 `logs/`。**Docker daemon 的 `Experimental: false` 可以保持原样。** 有 Buildx 时显式 `--load`。老版本 Docker 拒绝 Buildx 或 `--platform` 参数时，运行 `bash scripts/repro/docker-build.sh --legacy`，使用 ARM64 daemon 的经典构建器。等待 `check` 输出 `[PASS] 8 visible NPUs` 后继续。[阶段验收和失败排查](doc/reproduction/docker-ascend-950.zh-CN.md#第一次在服务器运行)
+
+```bash
+# 已有官方 checkpoint 时，设置现有目录并跳过下面的 mkdir 和 docker run
 export DEEPINFER_HF_MODEL_DIR=/data/models/DeepSeek-V4.1-Flash-1017
 mkdir -p "$DEEPINFER_HF_MODEL_DIR"
 docker run --rm --init --mount "type=bind,source=$DEEPINFER_HF_MODEL_DIR,target=/download" \
   deepinfer:ascend950 bash scripts/repro/setup.sh weights /download
 
-# 每次测试只启动所需任务，重复跑性能时更换 tag
-bash scripts/repro/docker-run.sh -- smoke
-bash scripts/repro/docker-run.sh -- perf prefill --tag prefill-01
+# 验证索引和各分片，再跑图文生成和 Prefill
+bash scripts/repro/docker-run.sh -- weights-check && \
+  bash scripts/repro/docker-run.sh -- smoke && \
+  bash scripts/repro/docker-run.sh -- perf prefill --tag prefill-01 && \
+  test -s sweeps/docker/sweeps/prefill-01/results.jsonl && \
+  test -s sweeps/docker/sweeps/prefill-01/summary.txt
 ```
 
-镜像可反复使用。构建已调用上游 `build.sh`，容器入口会自动加载 CANN 和 venv。`check` 在新机器、首次构建后或更换驱动／镜像后运行。默认使用宿主机注册的 `ascend` runtime，未注册时给 `docker-run.sh` 加 `--runtime manual`。每次 NPU 评测会挂载权重和宿主机结果目录。多机镜像分发及验证状态见 [Docker 完整流程](doc/reproduction/docker-ascend-950.zh-CN.md)。原有裸机安装、16 卡回归、64 卡 Decode 和质量评测的两套命令，以及数据与结果路径，见 [Ascend 运行指南](doc/reproduction/ascend-950.zh-CN.md#裸机与-docker-命令对照)。
+`weights` 完成后会打印找到的分片数。`smoke` 输出 `PASS` 后，Prefill 的 `summary.txt` 和 `results.jsonl` 会写到 `sweeps/docker/sweeps/prefill-01/`。镜像封装了上游依赖安装、算子和原生扩展编译，容器入口会自动加载 CANN 和 venv。`check` 在新机器、首次构建后或更换驱动／镜像后运行。默认使用宿主机注册的 `ascend` runtime，未注册时给 `docker-run.sh` 加 `--runtime manual`。多机镜像分发及验证状态见 [Docker 完整流程](doc/reproduction/docker-ascend-950.zh-CN.md)。原有裸机安装、16 卡回归、64 卡 Decode 和质量评测的两套命令，以及数据与结果路径，见 [Ascend 运行指南](doc/reproduction/ascend-950.zh-CN.md#裸机与-docker-命令对照)。
 
 DeepInfer is the high-performance inference framework that powers DeepSeek's large-scale production services. This open-source release provides offline inference with the core features needed for serving at scale.
 

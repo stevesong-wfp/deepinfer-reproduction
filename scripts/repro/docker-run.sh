@@ -7,6 +7,7 @@ Usage: bash scripts/repro/docker-run.sh [OPTIONS] -- COMMAND [ARGS...]
 
 Commands:
   check                     Check native extension, NPU visibility and a tiny NPU computation
+  weights-check             Check the mounted model index, encoder and listed shards (CPU only)
   smoke                     Run 8-NPU generation and structured-output checks
   perf point|prefill|decode|encoder [args...]
   regression smoke|short|long|all|goldens [args...]
@@ -90,6 +91,10 @@ total=0
 interactive=0
 case "$command" in
     check) launch=(python docker/ascend950/device-check.py "$@"); total=1 ;;
+    weights-check)
+        (( $# == 0 )) || die 'weights-check uses --model-dir before -- or DEEPINFER_HF_MODEL_DIR.'
+        [[ -n "$model" ]] || die 'Set --model-dir or DEEPINFER_HF_MODEL_DIR to the host checkpoint.'
+        launch=(bash scripts/repro/setup.sh weights-check "$container_model") ;;
     smoke) launch=(bash scripts/repro/regression.sh smoke "$@"); total=8 ;;
     perf)
         launch=(bash scripts/repro/perf.sh "$@")
@@ -162,8 +167,12 @@ if [[ "$output" != /* ]]; then output="$PWD/$output"; fi
 if (( needed > 0 )) && [[ "$command" != check ]]; then
     [[ -n "$model" ]] || die 'Set --model-dir or DEEPINFER_HF_MODEL_DIR to the host checkpoint.'
 fi
+image_ref=$image
 if (( ! dry )); then
     command -v docker >/dev/null || die 'Docker is not installed on this host.'
+    image_ref=$(docker image inspect --format '{{.Id}}' "$image") \
+        || die "Could not inspect local image $image. Check the Docker context or run docker-build.sh."
+    [[ "$image_ref" == sha256:* ]] || die "Could not resolve a local image ID for $image."
     if [[ -n "$model" && ! -f "$model/config.json" ]]; then die "Missing checkpoint config: $model/config.json"; fi
     if [[ -n "$data" && ! -d "$data" ]]; then die "Eval data directory does not exist: $data"; fi
     if [[ "$device_list" != none ]]; then
@@ -172,7 +181,7 @@ if (( ! dry )); then
     fi
 fi
 
-docker_args=(run --rm --init --pull never --workdir "$workdir" --network host --ipc host)
+docker_args=(run --rm --init --workdir "$workdir" --network host --ipc host)
 if (( interactive )); then
     docker_args+=(-i)
     if [[ -t 0 && -t 1 ]]; then docker_args+=(-t); fi
@@ -227,9 +236,10 @@ if [[ -n "$data" ]]; then bind_path "$data" "$workdir/eval/data"; fi
 bind_path "$output/sweeps" "$workdir/sweeps"
 bind_path "$output/eval/outputs" "$workdir/eval/outputs"
 if (( ${#extra[@]} )); then docker_args+=("${extra[@]}"); fi
-docker_args+=("$image" "${launch[@]}")
+docker_args+=("$image_ref" "${launch[@]}")
 
 printf 'Host results: %s\n' "$output"
 if (( dry )); then printf 'docker'; printf ' %q' "${docker_args[@]}"; printf '\n'; exit 0; fi
+printf 'Using local image %s (%s)\n' "$image" "$image_ref"
 mkdir -p -- "$output/sweeps" "$output/eval/outputs"
 exec docker "${docker_args[@]}"

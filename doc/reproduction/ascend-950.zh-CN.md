@@ -4,7 +4,7 @@
 
 ## 裸机与 Docker 命令对照
 
-[裸机安装](#安装与加载模型)和 [Docker 首次安装](docker-ascend-950.zh-CN.md#第一次在服务器运行)任选一套。裸机首次用 `setup.sh build`，以后在每个新 shell 加载 CANN 和 venv。Docker 首次用 `docker-build.sh`，然后在目标服务器用 `docker-run.sh -- check` 验证设备。之后每次直接执行所需测试，容器入口会加载 CANN 和 venv。两套流程可复用同一份官方模型权重。源码、基础镜像或编译依赖变化时重建 Docker 镜像。只更新文档时可继续用已构建的镜像。
+[裸机安装](#安装与加载模型)和 [Docker 首次安装](docker-ascend-950.zh-CN.md#第一次在服务器运行)任选一套。裸机首次用 `setup.sh build`，以后在每个新 shell 加载 CANN 和 venv。Docker 首次用 `docker-build.sh` 构建并等待 `[PASS] IMAGE READY`，然后用 `docker-run.sh -- check` 验证设备。之后每次直接执行所需测试，容器入口会加载 CANN 和 venv。两套流程可复用同一份官方模型权重。源码、基础镜像或编译依赖变化时重建 Docker 镜像。只更新文档时可继续用已构建的镜像。
 
 表中的脚本都在 `scripts/repro/` 下。Docker 的 `--` 左侧是 `--model-dir`、`--data-dir`、`--output-dir`、`--devices`、`--runtime` 等宿主机启动参数，右侧是任务及其 `--tag`、`--profile`、`--smoke` 或 `--reference` 等参数。若只想查看 Docker 命令，在 `--` 左侧加 `--dry-run`。
 
@@ -12,6 +12,7 @@
 
 | 目标 | Ascend 950DT 数量 | 裸机入口 | Docker 入口 |
 | --- | ---: | --- | --- |
+| 检查已有权重的索引和分片 | 0 | `setup.sh weights-check "$DEEPINFER_HF_MODEL_DIR"` | `docker-run.sh -- weights-check` |
 | 视觉编码吞吐与时延 | 1 | `perf.sh encoder` | `docker-run.sh -- perf encoder` |
 | 图文生成、结构化输出、实测草稿接受率 | 8，同一节点 | `regression.sh smoke` | `docker-run.sh -- smoke` |
 | 快速性能单点、可选性能轨迹 | 8，同一节点 | `perf.sh point` 或 `perf.sh point --profile` | `docker-run.sh -- perf point` 或 `docker-run.sh -- perf point --profile` |
