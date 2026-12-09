@@ -1,6 +1,6 @@
 # DeepInfer
 
-**Ascend 950DT reproduction** · [Docker 完整流程](doc/reproduction/docker-ascend-950.zh-CN.md) · [运行指南、卡数与公开基线](doc/reproduction/ascend-950.zh-CN.md) · [中文架构分析](doc/reproduction/architecture.zh-CN.md)
+**Ascend 950DT reproduction** · [Docker 完整流程](doc/reproduction/docker-ascend-950.zh-CN.md) · [裸机与 Docker 命令对照、卡数与公开基线](doc/reproduction/ascend-950.zh-CN.md) · [中文架构分析](doc/reproduction/architecture.zh-CN.md)
 
 ## Ascend 950DT Docker 快速开始
 
@@ -26,7 +26,7 @@ bash scripts/repro/docker-run.sh -- smoke
 bash scripts/repro/docker-run.sh -- perf prefill --tag prefill-01
 ```
 
-镜像可反复使用。构建已调用上游 `build.sh`，容器入口会自动加载 CANN 和 venv。`check` 在新机器、首次构建后或更换驱动／镜像后运行。默认使用宿主机注册的 `ascend` runtime，未注册时给 `docker-run.sh` 加 `--runtime manual`。每次运行会挂载权重和宿主机结果目录。16 卡回归、64 卡 Decode、多机分发、质量评测与验证状态见 [Docker 完整流程](doc/reproduction/docker-ascend-950.zh-CN.md)。裸机 Python 安装流程另见 [Ascend 运行指南](doc/reproduction/ascend-950.zh-CN.md)。
+镜像可反复使用。构建已调用上游 `build.sh`，容器入口会自动加载 CANN 和 venv。`check` 在新机器、首次构建后或更换驱动／镜像后运行。默认使用宿主机注册的 `ascend` runtime，未注册时给 `docker-run.sh` 加 `--runtime manual`。每次 NPU 评测会挂载权重和宿主机结果目录。多机镜像分发及验证状态见 [Docker 完整流程](doc/reproduction/docker-ascend-950.zh-CN.md)。原有裸机安装、16 卡回归、64 卡 Decode 和质量评测的两套命令，以及数据与结果路径，见 [Ascend 运行指南](doc/reproduction/ascend-950.zh-CN.md#裸机与-docker-命令对照)。
 
 DeepInfer is the high-performance inference framework that powers DeepSeek's large-scale production services. This open-source release provides offline inference with the core features needed for serving at scale.
 

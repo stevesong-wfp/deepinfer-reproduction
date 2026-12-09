@@ -1,6 +1,6 @@
 # Ascend 950DT Docker 复现流程
 
-这套 Docker 配方在 ARM64 CANN 开发镜像中编译当前 Git 提交和固定的 DeepInfer 子模块。模型与结果通过挂载保存在服务器。Docker 镜像同时包含先前的推理、性能、PPL 和质量评测入口。[Dockerfile](../../docker/ascend950/Dockerfile) · [上游 Ascend 构建要求](../../README.md#getting-started) · [各项官方参考结果](ascend-950.zh-CN.md#deepseek-公布的结果)
+这套 Docker 配方在 ARM64 CANN 开发镜像中编译当前 Git 提交和固定的 DeepInfer 子模块。模型与结果通过挂载保存在服务器。Docker 启动脚本调用原来的推理、性能、PPL 和质量评测脚本。迁移已有命令或复用已有结果目录时，见 [裸机与 Docker 命令和路径对照](ascend-950.zh-CN.md#裸机与-docker-命令对照) 和[各项官方参考结果](ascend-950.zh-CN.md#deepseek-公布的结果)。[Dockerfile](../../docker/ascend950/Dockerfile) · [上游 Ascend 构建要求](../../README.md#getting-started)
 
 ## 什么时候执行
 
@@ -8,7 +8,7 @@
 | --- | --- |
 | 检查宿主机驱动、固件、Docker 和卡 | 第一次接入服务器，或驱动、固件和设备分配变化后。容器中的 CANN 使用宿主机驱动。 |
 | `docker-build.sh` | 每个待部署的软件版本构建一次。同一 image ID 可保存并发到其他同架构节点。修改源码、Dockerfile、CANN 基础镜像或编译依赖后重建。 |
-| `docker-run.sh -- check` | 新服务器、新镜像或设备映射变化时先做。逐卡执行小张量运算并导入 DeepInfer C++ 扩展，正式 smoke 再验证多卡组网和完整权重加载。 |
+| `docker-run.sh -- check` | 新服务器、新镜像或设备映射变化时先做。逐卡执行小张量运算并导入 DeepInfer C++ 扩展，正式 smoke 再验证多卡组网和完整权重加载。多机作业环境下，在每台节点以 `RANK=0 WORLD_SIZE=1` 单独运行检查。 |
 | 下载 `DeepSeek-V4.1-Flash-1017` | 每份权重存储准备一次。节点可共享同一份只读目录。 |
 | `docker-run.sh -- smoke` 或具体评测命令 | 每次需要推理或跑分时执行。镜像编译会复用，启动新推理进程仍会加载权重并可能执行 JIT。 |
 
@@ -54,7 +54,7 @@ bash scripts/repro/docker-run.sh --runtime manual -- smoke
 
 ## 每次重跑性能或质量
 
-默认宿主机结果目录是当前仓库的 `sweeps/docker/`，也可以用 `--output-dir /data/deepinfer-results`。性能 JSONL、图和日志在结果目录的 `sweeps/<tag>/`，模型质量结果在 `eval/outputs/<benchmark>/<run>/`。每次跑扫点换一个 tag。
+默认宿主机结果目录是当前仓库的 `sweeps/docker/`，也可以用 `--output-dir /data/deepinfer-results`。性能 JSONL 和日志在结果目录的 `sweeps/<tag>/`，扫描模式同时生成 Pareto 图，模型质量结果在 `eval/outputs/<benchmark>/<run>/`。每次跑扫点换一个 tag。用 `--output-dir "$PWD"` 可沿用裸机的结果目录，用 `--data-dir "$PWD/eval/data"` 可复用裸机数据。[路径对照](ascend-950.zh-CN.md#路径对照)
 
 ```bash
 # 8 卡官方 Prefill 扫描、8 卡单点轨迹、单卡视觉编码
